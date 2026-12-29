@@ -1,0 +1,175 @@
+================================================================================
+KICAD TO VCARVE PLUGIN — DEVELOPMENT ROADMAP & PROGRESS TRACKER
+================================================================================
+
+PROJECT SCOPE & LOCKED-IN DEFAULTS
+----------------------------------
+- Target KiCad Version : KiCad 8 / 9 / 10+ (tested against KiCad 10.0.9 pcbnew)
+- Trace Geometry Style : Clean merged raw copper outlines (let VCarve compute
+                         Profile / Pocket offsets)
+- Export Format        : Layered 2D Vectors (DXF primary, SVG optional preview)
+- PCB Operations       : Single-sided copper traces/pads, Through-hole drills
+                         grouped by size, and Board cutout (Edge.Cuts)
+- Default CNC Origin   : Bottom-Left corner of PCB Edge.Cuts bounding box (0,0)
+                         (with optional Center or KiCad Aux Origin override)
+- Default Pad Mode     : Solid Copper Pads on COPPER_TRACES (inner holes omitted
+                         from trace vectors so VCarve doesn't waste time trying
+                         to profile inside tiny pad holes; drills cut the holes)
+- VCarve Layer Style   : Clean semantic layer names:
+                         COPPER_TRACES, COPPER_POCKET_BOUNDARY,
+                         DRILL_<size>mm, MILL_SLOTS, BOARD_OUTLINE
+- Default Milling Bit  : 0.80 mm (endmill / isolation tool diameter default)
+                         * Critical implication: Any two distinct copper nets
+                           closer than 0.80 mm cannot be cleanly isolated by a
+                           0.80 mm bit in VCarve without either bridging (leaving
+                           uncut copper shorts) or overcutting traces. Phase 3
+                           DFM check defaults to 0.80 mm to flag tight gaps early!
+
+CORE TECHNICAL ARCHITECTURE
+---------------------------
+- Problem Solved : Standard KiCad DXF/SVG exports output overlapping track
+                   segments and separate pad shapes, causing VCarve Outside
+                   Profile cuts to slice through trace-to-pad junctions.
+- Solution       : Perform a 2D Boolean Union of all connected copper items
+                   into watertight, non-overlapping closed contours using
+                   KiCad's native C++ SHAPE_POLY_SET engine (zero pip deps).
+- UI Framework   : wxPython (bundled with KiCad Python runtime)
+- Export Engine  : Pure-Python AC1015 (R2000) DXF writer with LWPOLYLINE,
+                   CIRCLE entities, and explicit $INSUNITS (mm / inch).
+
+================================================================================
+PHASE 0: FOUNDATION & GEOMETRY SPIKE (Week 1) — COMPLETED
+Goal: Convert KiCad copper primitives into closed, watertight vectors that pass
+      VCarve's Vector Validator with 0 open vectors and 0 intersections.
+================================================================================
+[x] 0.1 Set up KiCad Plugin & Content Manager (PCM) repository skeleton
+        (metadata.json, plugins/__init__.py, plugins/plugin.py, resources/)
+[x] 0.2 Implement coordinate & origin normalization (plugins/geometry/coords.py)
+        - Convert KiCad internal nanometers (Y-down) to mm / inches (Y-up)
+        - Support origin modes: Board Bounding-Box Bottom-Left (0,0),
+          KiCad Drill/Place File Origin, and Board Center
+        - Use exact Edge.Cuts centerline bbox so graphical stroke width does not
+          shift (0,0)
+[x] 0.3 Build native SHAPE_POLY_SET Boolean Copper Union prototype
+        (plugins/geometry/copper_union.py)
+        - Extract straight tracks (PCB_TRACK) and arc tracks (PCB_ARC)
+        - Extract pads (PAD: circle, oval, rect, roundrect, custom) & vias
+        - Extract filled copper zones (ZONE) & heal keyhole fractures via Simplify()
+        - Boolean-union overlapping copper into outer contours (CCW) + holes (CW)
+[x] 0.4 Validate sample DXF output against Vector Validator rules
+        (tests/test_phase0.py: verified 0 zero-length spans, 0 self-intersections,
+        0 open contours on synthetic boards + KiCad 10 demo PCBs)
+
+================================================================================
+PHASE 1: MVP — SINGLE-SIDED COPPER + OUTLINE EXPORT (Weeks 2–3) — COMPLETED
+Goal: Working toolbar button in KiCad PCB Editor that exports a multi-layer DXF
+      ready to mill a single-sided PCB in VCarve.
+================================================================================
+[x] 1.1 Implement F.Cu / B.Cu copper layer selector (config.py, copper_union.py,
+        and dynamic board copper layer discovery in ui_dialog.py)
+[x] 1.2 Add Horizontal Mirror option for Bottom Copper (B.Cu) around board
+        bounding box for bottom-side THT milling (auto-toggles with B.Cu/F.Cu)
+[x] 1.3 Add Pad Hole Handling modes (Default: Solid Pads):
+        - Solid Pads [DEFAULT] (clean outer copper contour; holes handled solely
+          by DRILL_* layers so a 0.80 mm bit never attempts inside-pad cuts)
+        - Etched Pilot Holes (optional center circles to spot-drill manually)
+[x] 1.4 Implement Edge.Cuts board outline extraction
+        - Chain line and arc segments into closed BOARD_OUTLINE polyline
+        - Normalize coordinates so BOARD_OUTLINE Bottom-Left sits at (0,0)
+          by default (after any B.Cu horizontal mirroring!)
+        - Separate internal cutouts onto MILL_SLOTS layer
+[x] 1.5 Build zero-dependency DXF writer (plugins/exporters/dxf_writer.py)
+        - Write $INSUNITS header (4 = mm [DEFAULT], 1 = inches)
+        - Write closed LWPOLYLINE entities for copper and outlines
+        - Assign distinct ACI layer colors (e.g., Copper=Red, Drills=Cyan,
+          Slots=Magenta, Outline=White/Black) for instant visual clarity in VCarve
+[x] 1.6 Build minimal wxPython Export Dialog (plugins/ui_dialog.py) & link into
+        KiCad 10 user plugins (Documents\KiCad\10.0\scripting\plugins\kicad_to_vcarve)
+        - Controls with defaults pre-filled:
+          * Copper Layer      : B.Cu (with auto-Mirror checked) or F.Cu
+          * CNC Origin        : Bottom-Left of Board Outline (0, 0) [DEFAULT]
+          * Pad Copper Mode   : Solid Pads [DEFAULT]
+          * Tool Diameter     : 0.80 mm [DEFAULT] (for clearance check & pocket offset)
+          * Units             : mm [DEFAULT] / inches
+          * Arc Tolerance     : 0.01 mm
+          * Output File Path  : <project_dir>/<board_name>_vcarve.dxf
+
+================================================================================
+PHASE 2: THROUGH-HOLE DRILLING & VCARVE LAYER NAMING (Week 4) — COMPLETED
+Goal: Group drills by diameter and structure layers so VCarve Drilling & Profile
+      toolpaths map directly to named DXF layers.
+================================================================================
+[x] 2.1 Extract PTH and NPTH pad drills, mounting holes, and optional via holes
+        (plugins/geometry/extractor.py — uses PAD.HasHole() so KiCad 10 oblong
+        slots and true drill centers on offset pads are extracted accurately)
+[x] 2.2 Separate circular drills vs. oval/slot drills
+        - Circular drills -> true DXF CIRCLE entities at exact hole diameter
+        - Oval/slot drills -> closed stadium polylines boolean-merged onto MILL_SLOTS
+[x] 2.3 Implement drill diameter grouping & optional tolerance rounding
+        - e.g., DRILL_0.80mm, DRILL_1.00mm, DRILL_3.20mm (or DRILL_<size>in)
+        - Optional snap/merge tolerance snapping each cluster to its largest
+          diameter (so component leads always fit) without chain-drift
+[x] 2.4 Finalize standardized VCarve layer naming convention:
+        - COPPER_TRACES            (closed trace/pad islands)
+        - COPPER_POCKET_BOUNDARY   (optional outer boundary for copper rubout)
+        - DRILL_<diameter>mm       (true circles per drill bit size)
+        - MILL_SLOTS               (oval pad slots & internal board cutouts)
+        - BOARD_OUTLINE            (outer Edge.Cuts perimeter)
+[x] 2.5 Add optional layered SVG exporter (plugins/exporters/svg_writer.py)
+        for quick browser/visual inspection (Y-up mapped upright, semantic <g> layers)
+
+================================================================================
+PHASE 3: CNC MANUFACTURABILITY (DFM) & WORKFLOW POLISH (Weeks 5–6)
+Goal: Catch un-millable clearances before going to the CNC machine and streamline
+      repeat exports.
+================================================================================
+[ ] 3.1 Implement Pre-Export CNC Clearance Check (DFM Warning)
+        - Default Tool Diameter: 0.80 mm (user-adjustable in dialog)
+        - Detect and warn when distinct nets are closer than 0.80 mm (e.g.,
+          standard DIP IC pins at 2.54 mm pitch with 1.6 mm pads leave a 0.94 mm
+          gap [PASS], whereas 1.8 mm pads leave 0.74 mm [WARN: < 0.80 mm bit!])
+        - Report minimum detected gap & list offending pad/trace coordinates
+        - Also warn on internal MILL_SLOTS narrower than 0.80 mm
+[x] 3.2 Implement Copper Rubout / Pocketing boundary generator
+        - Generate COPPER_POCKET_BOUNDARY inset/outset relative to BOARD_OUTLINE
+          (default -0.40 mm inset for 0.80 mm bit) so VCarve can pocket excess
+          copper in 1 click
+[ ] 3.3 Add persistent per-project configuration (<board>.vcarve.json)
+        so repeat exports remember all board settings
+[ ] 3.4 Create companion VCarve Toolpath Template (.toolpaths) & user guide
+        demonstrating automatic Layer-to-Toolpath recalculation
+
+================================================================================
+PHASE 4: PACKAGING, TESTING & FUTURE STRETCH GOALS (Week 7+)
+Goal: Reliable automated tests, 1-click KiCad PCM install, and v2 extensions.
+================================================================================
+[ ] 4.1 Build headless pytest suite with sample .kicad_pcb test fixtures
+        (angled traces, rotated SMD/THT pads, copper zones, arcs, slots)
+[ ] 4.2 Design 64x64 toolbar icon and finalize KiCad PCM metadata.json
+[ ] 4.3 Create packaging script for KiCad PCM .zip archive distribution
+[ ] 4.4 [Stretch] Double-sided alignment dowel-pin hole generator
+[ ] 4.5 [Stretch] VCarve Pro Lua Gadget (.vgadget) for automated import
+
+================================================================================
+PROPOSED DIRECTORY STRUCTURE
+================================================================================
+G:\KICADtoVCARVE\
+├── ROADMAP.txt                   # This roadmap & progress tracker
+├── metadata.json                 # KiCad 8/9 PCM package manifest
+├── plugins\
+│   ├── __init__.py               # Registers ActionPlugin with pcbnew
+│   ├── plugin.py                 # Entry point & board context loader
+│   ├── ui_dialog.py              # wxPython settings & DFM check dialog
+│   ├── config.py                 # Per-project JSON config persistence
+│   ├── geometry\
+│   │   ├── extractor.py          # Reads tracks, pads, zones, drills, Edge.Cuts
+│   │   ├── copper_union.py       # Boolean union & mirror/origin transforms
+│   │   └── dfm_check.py          # Minimum tool-diameter clearance checker
+│   ├── exporters\
+│   │   ├── dxf_writer.py         # Pure-Python AC1015 DXF writer
+│   │   └── svg_writer.py         # Layered SVG preview writer
+│   └── resources\
+│       └── icon.png              # 64x64 KiCad toolbar icon
+└── tests\
+    ├── fixtures\                 # Sample .kicad_pcb test boards
+    └── test_export.py            # Geometry watertightness & DXF tests
