@@ -1,0 +1,47 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Caches and test artifacts
+.pytest_cache/
+.coverage
+htmlcov/
+*.log
+*.tmp
+
+# Packaging and distribution
+dist/
+build/
+*.egg-info/
+*.zip
+
+# Operating System files
+.DS_Store
+Thumbs.db
+ehthumbs.db
+desktop.ini
+
+# IDE & Editor settings
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+*.sublime-project
+*.sublime-workspace
+
+# KiCad backup & temporary files
+*.kicad_pcb-bak
+*.kicad_sch-bak
+*.kicad_prl
+*-save.kicad_pcb
+_autosave-*
+fp-info-cache
+
+# Exported CAM / CNC outputs (sample & generated files)
+*.dxf
+*.svg
+*.toolpaths
+*.vcarve.json
+!plugins/resources/*.png

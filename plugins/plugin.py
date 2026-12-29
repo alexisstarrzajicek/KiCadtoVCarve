@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pcbnew
 
-from .config import ExportSettings, Units
+from .config import (
+    ExportSettings,
+    Units,
+    load_project_settings,
+    project_config_path_for_board,
+    save_project_settings,
+)
 from .exporters.dxf_writer import export_geometry_to_dxf
 from .exporters.svg_writer import export_geometry_to_svg
 from .geometry.coords import extract_board_bbox_nm, nm_to_units
@@ -15,6 +22,7 @@ from .geometry.copper_union import (
     extract_board_geometry,
     flatten_copper_contours,
 )
+from .geometry.dfm_check import run_dfm_check
 
 
 def default_output_dxf_path(board: pcbnew.BOARD) -> Path:
@@ -102,9 +110,19 @@ class KiCadToVCarvePlugin(pcbnew.ActionPlugin):
             return
 
         default_dxf = default_output_dxf_path(board)
-        initial = KiCadToVCarvePlugin._session_settings or ExportSettings()
+        cfg_file = project_config_path_for_board(board.GetFileName())
+        loaded_project_cfg = (
+            load_project_settings(cfg_file) if cfg_file is not None else None
+        )
+        initial = (
+            loaded_project_cfg
+            or KiCadToVCarvePlugin._session_settings
+            or ExportSettings()
+        )
         copper_layers = discover_board_copper_layers(board)
         summary = format_board_summary(board)
+        if loaded_project_cfg is not None and cfg_file is not None:
+            summary += f"\nConfig: Loaded saved settings from {cfg_file.name}"
 
         with VCarveExportDialog(
             parent=parent,
@@ -112,30 +130,56 @@ class KiCadToVCarvePlugin(pcbnew.ActionPlugin):
             default_output_path=default_dxf,
             copper_layers=copper_layers,
             board_summary=summary,
+            board=board,
         ) as dlg:
             if dlg.ShowModal() != wx.ID_OK:
                 return
             settings = dlg.get_settings()
 
-        # Persist settings for repeat exports in this KiCad session (clear board-specific path)
-        KiCadToVCarvePlugin._session_settings = ExportSettings(
-            copper_layer=settings.copper_layer,
-            mirror_x=settings.mirror_x,
-            origin_mode=settings.origin_mode,
-            units=settings.units,
-            pad_hole_mode=settings.pad_hole_mode,
-            pilot_hole_diameter_mm=settings.pilot_hole_diameter_mm,
-            tool_diameter_mm=settings.tool_diameter_mm,
-            arc_tolerance_mm=settings.arc_tolerance_mm,
-            export_drills=settings.export_drills,
-            include_via_drills=settings.include_via_drills,
-            drill_merge_tolerance_mm=settings.drill_merge_tolerance_mm,
-            include_pocket_boundary=settings.include_pocket_boundary,
-            pocket_boundary_offset_mm=settings.pocket_boundary_offset_mm,
-            export_svg_preview=settings.export_svg_preview,
-            fallback_aux_to_bbox=settings.fallback_aux_to_bbox,
-            output_path=None,
-        )
+        # Persist settings per-project (<board>.vcarve.json) and in active session memory
+        if cfg_file is not None:
+            try:
+                save_project_settings(settings, cfg_file)
+            except Exception:
+                pass
+        KiCadToVCarvePlugin._session_settings = replace(settings, output_path=None)
+
+        # Optional Pre-Export CNC Clearance & Slot Width Check (DFM Gate)
+        dfm_status_line = ""
+        if settings.run_dfm_check_before_export:
+            try:
+                with wx.BusyCursor():
+                    dfm_report = run_dfm_check(board, settings)
+            except Exception as exc:
+                wx.MessageBox(
+                    f"DFM clearance check encountered an error:\n\n{exc}",
+                    "KiCad to VCarve — DFM Error",
+                    wx.OK | wx.ICON_ERROR,
+                    parent=parent,
+                )
+                return
+
+            if not dfm_report.passed:
+                choice = wx.MessageBox(
+                    f"{dfm_report.format_summary(units=settings.units)}\n\n"
+                    f"Do you want to export the DXF anyway?\n"
+                    f"(Click 'No' to cancel and adjust PCB clearances or bit size.)",
+                    "KiCad to VCarve — CNC Clearance Warning",
+                    wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING,
+                    parent=parent,
+                )
+                if choice != wx.YES:
+                    return
+                dfm_status_line = (
+                    f"DFM Status: Exported with {dfm_report.total_violations} warning(s)\n"
+                )
+            else:
+                min_gap_txt = (
+                    f" (min gap {dfm_report.min_copper_gap_mm:.3f} mm)"
+                    if dfm_report.min_copper_gap_mm is not None
+                    else ""
+                )
+                dfm_status_line = f"DFM Status: Passed{min_gap_txt}\n"
 
         try:
             with wx.BusyCursor():
@@ -161,10 +205,13 @@ class KiCadToVCarvePlugin(pcbnew.ActionPlugin):
             if settings.export_svg_preview
             else ""
         )
+        cfg_line = f"Saved Config: {cfg_file.name}\n" if cfg_file is not None else ""
         wx.MessageBox(
             f"Exported VCarve DXF successfully!\n\n"
             f"DXF File: {saved_path}\n"
             f"{svg_line}"
+            f"{cfg_line}"
+            f"{dfm_status_line}"
             f"Layer: {settings.copper_layer} (Mirror X: {'Yes' if settings.mirror_x else 'No'})\n"
             f"Board Size: {geom.board_width:.2f} x {geom.board_height:.2f} {unit_label}\n"
             f"CNC Origin: {settings.origin_mode.value}\n"

@@ -22,7 +22,7 @@ class Phase16ExportDialogTests(unittest.TestCase):
         cls.board = build_synthetic_test_board()
 
     def test_dialog_locked_in_defaults_and_pilot_enable_state(self) -> None:
-        default_out = Path(r"G:\KICADtoVCARVE\sample_vcarve.dxf")
+        default_out = Path("sample_vcarve.dxf").resolve()
         layers = discover_board_copper_layers(self.board)
         summary = format_board_summary(self.board)
         self.assertIn("50.00 x 30.00 mm", summary)

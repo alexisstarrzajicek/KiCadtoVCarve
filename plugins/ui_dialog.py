@@ -71,6 +71,7 @@ class VCarveExportDialog(wx.Dialog):
         default_output_path: Path,
         copper_layers: Sequence[str] | None = None,
         board_summary: str = "",
+        board: object | None = None,
     ) -> None:
         super().__init__(
             parent,
@@ -79,6 +80,7 @@ class VCarveExportDialog(wx.Dialog):
         )
 
         self._initial = initial_settings
+        self._board = board
         self._layers = list(copper_layers) if copper_layers else ["B.Cu", "F.Cu"]
         if initial_settings.copper_layer not in self._layers:
             self._layers.insert(0, initial_settings.copper_layer)
@@ -193,6 +195,14 @@ class VCarveExportDialog(wx.Dialog):
         grid_tool.Add(self.txt_arc_tol, 1, wx.EXPAND)
 
         tool_box.Add(grid_tool, 1, wx.ALL | wx.EXPAND, 8)
+
+        self.chk_run_dfm = wx.CheckBox(
+            tb_parent,
+            label="Run CNC clearance && slot-width check (DFM) before exporting",
+        )
+        tool_box.Add(
+            self.chk_run_dfm, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM | wx.EXPAND, 8
+        )
         outer_sizer.Add(tool_box, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM | wx.EXPAND, 8)
 
         # 3. Through-Hole Drilling & Copper Rubout Layers Group (Phase 2)
@@ -268,6 +278,15 @@ class VCarveExportDialog(wx.Dialog):
         outer_sizer.Add(out_box, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM | wx.EXPAND, 8)
 
         # 5. Dialog Action Buttons
+        action_row = wx.BoxSizer(wx.HORIZONTAL)
+        self.btn_dfm_check = wx.Button(self, label="Check Clearances (DFM)")
+        self.btn_dfm_check.SetToolTip(
+            "Analyze net-to-net copper clearances and internal slot widths against the selected milling bit."
+        )
+        self.btn_dfm_check.Enable(self._board is not None)
+        action_row.Add(self.btn_dfm_check, 0, wx.RIGHT | wx.ALIGN_CENTER_VERTICAL, 12)
+        action_row.AddStretchSpacer(1)
+
         btn_sizer = wx.StdDialogButtonSizer()
         self.btn_export = wx.Button(self, wx.ID_OK, label="Export DXF")
         self.btn_export.SetDefault()
@@ -275,7 +294,9 @@ class VCarveExportDialog(wx.Dialog):
         btn_sizer.AddButton(self.btn_export)
         btn_sizer.AddButton(self.btn_cancel)
         btn_sizer.Realize()
-        outer_sizer.Add(btn_sizer, 0, wx.ALL | wx.ALIGN_RIGHT, 10)
+        action_row.Add(btn_sizer, 0, wx.ALIGN_CENTER_VERTICAL)
+
+        outer_sizer.Add(action_row, 0, wx.ALL | wx.EXPAND, 10)
 
         self.SetSizer(outer_sizer)
 
@@ -286,6 +307,7 @@ class VCarveExportDialog(wx.Dialog):
         self.chk_export_drills.Bind(wx.EVT_CHECKBOX, self._on_drill_toggle)
         self.chk_pocket_boundary.Bind(wx.EVT_CHECKBOX, self._on_pocket_toggle)
         self.btn_browse.Bind(wx.EVT_BUTTON, self._on_browse)
+        self.btn_dfm_check.Bind(wx.EVT_BUTTON, self._on_dfm_check_clicked)
         self.btn_export.Bind(wx.EVT_BUTTON, self._on_export_clicked)
 
     def _populate_initial_values(
@@ -317,6 +339,7 @@ class VCarveExportDialog(wx.Dialog):
         self.txt_pilot_dia.SetValue(f"{settings.pilot_hole_diameter_mm:.2f}")
         self.txt_tool_dia.SetValue(f"{settings.tool_diameter_mm:.2f}")
         self.txt_arc_tol.SetValue(f"{settings.arc_tolerance_mm:.3f}")
+        self.chk_run_dfm.SetValue(settings.run_dfm_check_before_export)
 
         self.chk_export_drills.SetValue(settings.export_drills)
         self.chk_via_drills.SetValue(settings.include_via_drills)
@@ -447,6 +470,7 @@ class VCarveExportDialog(wx.Dialog):
                 )
 
         export_svg = bool(self.chk_svg_preview.GetValue())
+        run_dfm = bool(self.chk_run_dfm.GetValue())
 
         raw_path = self.txt_output_path.GetValue().strip()
         if not raw_path:
@@ -471,8 +495,50 @@ class VCarveExportDialog(wx.Dialog):
             include_pocket_boundary=include_pocket,
             pocket_boundary_offset_mm=pocket_offset,
             export_svg_preview=export_svg,
+            run_dfm_check_before_export=run_dfm,
             fallback_aux_to_bbox=self._initial.fallback_aux_to_bbox,
             output_path=out_path,
+        )
+
+    def _on_dfm_check_clicked(self, _event: wx.CommandEvent) -> None:
+        if self._board is None:
+            return
+        try:
+            current_cfg = self.validate_and_build_settings()
+        except ValueError as exc:
+            wx.MessageBox(
+                str(exc),
+                "Invalid Export Settings",
+                wx.OK | wx.ICON_WARNING,
+                parent=self,
+            )
+            return
+
+        from .geometry.dfm_check import run_dfm_check
+
+        try:
+            with wx.BusyCursor():
+                report = run_dfm_check(self._board, current_cfg)
+        except Exception as exc:
+            wx.MessageBox(
+                f"DFM clearance check failed:\n\n{exc}",
+                "KiCad to VCarve — DFM Error",
+                wx.OK | wx.ICON_ERROR,
+                parent=self,
+            )
+            return
+
+        icon = wx.ICON_INFORMATION if report.passed else wx.ICON_WARNING
+        title = (
+            "CNC Clearance Check — Passed"
+            if report.passed
+            else "CNC Clearance Check — Warnings Found"
+        )
+        wx.MessageBox(
+            report.format_summary(units=current_cfg.units),
+            title,
+            wx.OK | icon,
+            parent=self,
         )
 
     def _on_export_clicked(self, _event: wx.CommandEvent) -> None:

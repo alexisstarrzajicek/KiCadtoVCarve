@@ -119,11 +119,11 @@ Goal: Group drills by diameter and structure layers so VCarve Drilling & Profile
         for quick browser/visual inspection (Y-up mapped upright, semantic <g> layers)
 
 ================================================================================
-PHASE 3: CNC MANUFACTURABILITY (DFM) & WORKFLOW POLISH (Weeks 5–6)
+PHASE 3: CNC MANUFACTURABILITY (DFM) & WORKFLOW POLISH (Weeks 5–6) — COMPLETED
 Goal: Catch un-millable clearances before going to the CNC machine and streamline
       repeat exports.
 ================================================================================
-[ ] 3.1 Implement Pre-Export CNC Clearance Check (DFM Warning)
+[x] 3.1 Implement Pre-Export CNC Clearance Check (DFM Warning)
         - Default Tool Diameter: 0.80 mm (user-adjustable in dialog)
         - Detect and warn when distinct nets are closer than 0.80 mm (e.g.,
           standard DIP IC pins at 2.54 mm pitch with 1.6 mm pads leave a 0.94 mm
@@ -134,10 +134,11 @@ Goal: Catch un-millable clearances before going to the CNC machine and streamlin
         - Generate COPPER_POCKET_BOUNDARY inset/outset relative to BOARD_OUTLINE
           (default -0.40 mm inset for 0.80 mm bit) so VCarve can pocket excess
           copper in 1 click
-[ ] 3.3 Add persistent per-project configuration (<board>.vcarve.json)
+[x] 3.3 Add persistent per-project configuration (<board>.vcarve.json)
         so repeat exports remember all board settings
-[ ] 3.4 Create companion VCarve Toolpath Template (.toolpaths) & user guide
+[x] 3.4 Create companion VCarve Toolpath Template (.toolpaths) & user guide
         demonstrating automatic Layer-to-Toolpath recalculation
+        (docs/VCARVE_TOOLPATH_GUIDE.md)
 
 ================================================================================
 PHASE 4: PACKAGING, TESTING & FUTURE STRETCH GOALS (Week 7+)
@@ -153,9 +154,11 @@ Goal: Reliable automated tests, 1-click KiCad PCM install, and v2 extensions.
 ================================================================================
 PROPOSED DIRECTORY STRUCTURE
 ================================================================================
-G:\KICADtoVCARVE\
+kicad-to-vcarve/
 ├── ROADMAP.txt                   # This roadmap & progress tracker
 ├── metadata.json                 # KiCad 8/9 PCM package manifest
+├── docs\
+│   └── VCARVE_TOOLPATH_GUIDE.md  # 1-click VCarve Layer-to-Toolpath setup guide
 ├── plugins\
 │   ├── __init__.py               # Registers ActionPlugin with pcbnew
 │   ├── plugin.py                 # Entry point & board context loader
@@ -163,6 +166,19 @@ G:\KICADtoVCARVE\
 │   ├── config.py                 # Per-project JSON config persistence
 │   ├── geometry\
 │   │   ├── extractor.py          # Reads tracks, pads, zones, drills, Edge.Cuts
+│   │   ├── copper_union.py       # Boolean union & mirror/origin transforms
+│   │   └── dfm_check.py          # Minimum tool-diameter clearance checker
+│   ├── exporters\
+│   │   ├── dxf_writer.py         # Pure-Python AC1015 DXF writer
+│   │   └── svg_writer.py         # Layered SVG preview writer
+│   └── resources\
+│       └── icon.png              # 64x64 KiCad toolbar icon
+└── tests\
+    ├── fixtures\                 # Sample .kicad_pcb test boards
+    ├── test_phase0.py            # Coordinate & boolean union tests
+    ├── test_phase2.py            # Drills, slots & SVG tests
+    ├── test_phase3.py            # DFM clearance & config tests
+    └── test_ui_dialog.py         # wxPython UI tests
 │   │   ├── copper_union.py       # Boolean union & mirror/origin transforms
 │   │   └── dfm_check.py          # Minimum tool-diameter clearance checker
 │   ├── exporters\
