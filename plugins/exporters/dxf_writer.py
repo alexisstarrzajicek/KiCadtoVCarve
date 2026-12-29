@@ -523,4 +523,23 @@ def export_geometry_to_dxf(
     for outline in geometry.board_outlines:
         doc.add_polyline(LayerNames.BOARD_OUTLINE, outline, closed=True)
 
+    for center in geometry.alignment_hole_centers:
+        doc.add_circle(
+            LayerNames.ALIGNMENT_PINS,
+            center,
+            geometry.alignment_hole_diameter,
+        )
+
+    for contour in flatten_copper_contours(geometry.laser_copper_regions):
+        doc.add_polyline(LayerNames.LASER_COPPER_KEEP, contour, closed=True)
+
+    for outline in geometry.laser_board_outlines:
+        doc.add_polyline(LayerNames.LASER_BOARD_CUT, outline, closed=True)
+
+    for slot in geometry.laser_internal_cutouts:
+        doc.add_polyline(LayerNames.LASER_INTERNAL_CUT, slot, closed=True)
+
+    for center, diameter in geometry.laser_drill_holes:
+        doc.add_circle(LayerNames.LASER_DRILLS, center, diameter)
+
     return doc.save(output_path)

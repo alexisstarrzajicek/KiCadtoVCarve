@@ -1,22 +1,30 @@
 {
     "$schema": "https://go.kicad.org/pcm/schemas/v1",
     "name": "KiCad to VCarve PCB Milling Exporter",
-    "description": "Export watertight merged copper trace contours, grouped drills, and board outlines to layered DXF for Vectric VCarve CNC milling.",
-    "description_full": "Boolean-unions overlapping KiCad copper tracks, arcs, pads, vias, and zones into clean, closed, non-overlapping 2D contours ready for Vectric VCarve Profile, Pocket, and Drilling toolpaths. Defaults to Bottom-Left (0,0) CNC origin, Solid Pads, semantic VCarve layer naming, and a 0.80 mm milling bit baseline.",
+    "description": "Export merged PCB copper contours, drill layers, and board outlines as vectors for Vectric VCarve.",
+    "description_full": "Exports KiCad PCB copper geometry, grouped drill holes, slots, and board outlines to layered DXF for Vectric VCarve. Supports 30-degree and 45-degree angled engraving bits with effective cut-width calculation, plus optional layered SVG previews and CNC clearance checks.",
     "identifier": "com.kicad-to-vcarve.exporter",
     "type": "plugin",
     "author": {
-        "name": "KiCad to VCarve Contributors"
+        "name": "KiCad to VCarve Contributors",
+        "contact": {}
     },
     "license": "MIT",
-    "resources": {
-        "homepage": "https://local.kicad-to-vcarve/exporter"
-    },
+    "resources": {},
+    "tags": [
+        "pcb",
+        "cnc",
+        "vcarve"
+    ],
     "versions": [
         {
             "version": "0.1.0",
             "status": "development",
-            "kicad_version": "8.0"
+            "kicad_version": "8.0",
+            "platforms": [
+                "windows"
+            ],
+            "runtime": "swig"
         }
     ]
 }

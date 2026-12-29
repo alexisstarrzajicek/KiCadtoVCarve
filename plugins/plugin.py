@@ -206,21 +206,52 @@ class KiCadToVCarvePlugin(pcbnew.ActionPlugin):
             else ""
         )
         cfg_line = f"Saved Config: {cfg_file.name}\n" if cfg_file is not None else ""
+        alignment_line = (
+            f"Alignment Pins: {len(geom.alignment_hole_centers)} "
+            f"({settings.alignment_hole_diameter_mm:.3f} mm)\n"
+            if geom.alignment_hole_centers
+            else ""
+        )
+        laser_line = (
+            f"Laser Layers: {len(geom.laser_copper_regions)} copper region(s), "
+            f"{len(geom.laser_board_outlines)} board cut(s), "
+            f"{len(geom.laser_internal_cutouts)} internal cut(s), "
+            f"{len(geom.laser_drill_holes)} hole(s) "
+            f"(kerf {settings.laser_kerf_mm:.3f} mm)\n"
+            if settings.generate_laser_layers
+            else ""
+        )
+        laser_warning_line = (
+            "Laser Compensation Warnings:\n"
+            + "\n".join(f"  - {warning}" for warning in geom.laser_warnings)
+            + "\n"
+            if geom.laser_warnings
+            else ""
+        )
+        export_title = (
+            "KiCad to VCarve — Exported with Warnings"
+            if geom.laser_warnings
+            else "KiCad to VCarve — Export Complete"
+        )
+        export_icon = wx.ICON_WARNING if geom.laser_warnings else wx.ICON_INFORMATION
         wx.MessageBox(
             f"Exported VCarve DXF successfully!\n\n"
             f"DXF File: {saved_path}\n"
             f"{svg_line}"
             f"{cfg_line}"
+            f"{alignment_line}"
+            f"{laser_line}"
+            f"{laser_warning_line}"
             f"{dfm_status_line}"
             f"Layer: {settings.copper_layer} (Mirror X: {'Yes' if settings.mirror_x else 'No'})\n"
             f"Board Size: {geom.board_width:.2f} x {geom.board_height:.2f} {unit_label}\n"
             f"CNC Origin: {settings.origin_mode.value}\n"
-            f"Pad Mode: {settings.pad_hole_mode.value} | Bit: {settings.tool_diameter_mm:.2f} mm\n"
+            f"Pad Mode: {settings.pad_hole_mode.value} | Bit: {settings.tool_description}\n"
             f"Closed Copper Contours: {contour_count}\n"
             f"Through-Hole Drills ({geom.total_drill_holes}): {drill_layers_summary}\n"
             f"Mill Slots / Internal Cutouts: {len(geom.internal_cutouts)} | "
             f"Board Outlines: {len(geom.board_outlines)}",
-            "KiCad to VCarve — Export Complete",
-            wx.OK | wx.ICON_INFORMATION,
+            export_title,
+            wx.OK | export_icon,
             parent=parent,
         )

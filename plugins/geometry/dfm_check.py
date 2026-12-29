@@ -54,6 +54,7 @@ class DfmReport:
 
     tool_diameter_mm: float
     copper_layer: str
+    tool_label: str = ""
     min_copper_gap_mm: float | None = None
     checked_group_count: int = 0
     clearance_violations: list[ClearanceViolation] = field(default_factory=list)
@@ -74,8 +75,14 @@ class DfmReport:
     ) -> str:
         """Render a concise human-readable DFM summary for dialogs and warnings."""
         unit_lbl = units.value
+        bit_desc = self.tool_label or f"{self.tool_diameter_mm:.2f} mm"
+        width_fmt = (
+            f"{self.tool_diameter_mm:.3f}"
+            if round(self.tool_diameter_mm, 2) != round(self.tool_diameter_mm, 3)
+            else f"{self.tool_diameter_mm:.2f}"
+        )
         header = (
-            f"Target Milling Bit: {self.tool_diameter_mm:.2f} mm   |   "
+            f"Target Milling Bit: {bit_desc}   |   "
             f"Copper Layer: {self.copper_layer}"
         )
 
@@ -92,12 +99,12 @@ class DfmReport:
                 f"{header}\n"
                 f"{gap_line}\n\n"
                 f"All distinct copper nets and internal slots can be cleanly milled "
-                f"with a {self.tool_diameter_mm:.2f} mm bit."
+                f"with an effective cut width of {width_fmt} mm."
             )
 
         lines: list[str] = [
             f"DFM WARNING: {self.total_violations} feature(s) tighter than "
-            f"{self.tool_diameter_mm:.2f} mm bit!",
+            f"{width_fmt} mm effective cut width!",
             header,
             gap_line,
         ]
@@ -106,7 +113,7 @@ class DfmReport:
             lines.append("")
             lines.append(
                 f"Copper Clearance Warnings ({len(self.clearance_violations)} net pair(s) "
-                f"< {self.tool_diameter_mm:.2f} mm — risk of uncut copper short):"
+                f"< {width_fmt} mm — risk of uncut copper short):"
             )
             for v in self.clearance_violations[:max_items]:
                 vx, vy = v.location_vcarve
@@ -123,7 +130,7 @@ class DfmReport:
             lines.append("")
             lines.append(
                 f"Narrow Slot Warnings ({len(self.slot_violations)} slot(s) "
-                f"< {self.tool_diameter_mm:.2f} mm bit):"
+                f"< {width_fmt} mm effective cut width):"
             )
             for sv in self.slot_violations[:max_items]:
                 vx, vy = sv.location_vcarve
@@ -345,10 +352,10 @@ def run_dfm_check(
     board: object,
     settings: ExportSettings,
 ) -> DfmReport:
-    """Analyze copper net clearances and internal slot widths against settings.tool_diameter_mm."""
+    """Analyze copper net clearances and internal slot widths against settings.effective_tool_diameter_mm."""
     import pcbnew
 
-    tool_dia_mm = float(settings.tool_diameter_mm)
+    tool_dia_mm = float(settings.effective_tool_diameter_mm)
     # Subtract 0.5 micron epsilon so exact boundary values (e.g. 0.800 mm gap vs 0.80 mm bit) pass
     tool_dia_nm = max(1_000, mm_to_nm(tool_dia_mm) - 500)
     # Search window slightly wider than tool diameter so we also report passing minimum gap nearby
@@ -501,6 +508,7 @@ def run_dfm_check(
     return DfmReport(
         tool_diameter_mm=tool_dia_mm,
         copper_layer=settings.copper_layer,
+        tool_label=settings.tool_description,
         min_copper_gap_mm=(
             round(min_gap_nm / float(NM_PER_MM), 4) if min_gap_nm is not None else None
         ),

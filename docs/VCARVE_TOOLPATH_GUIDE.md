@@ -15,6 +15,34 @@ Every `*_vcarve.dxf` file uses deterministic semantic layer names and explicit `
 | `DRILL_0.80mm`, `DRILL_1.00mm`, `DRILL_3.20mm`, … | Cyan | True `CIRCLE` | **Drilling Toolpath** (drills exact center of every circle on that layer) |
 | `MILL_SLOTS` | Magenta | Closed `LWPOLYLINE` | **2D Profile (Inside / Left)** or **Pocket** through full PCB thickness |
 | `BOARD_OUTLINE` | White / Black | Closed `LWPOLYLINE` | **2D Profile (Outside / Right)** through full PCB thickness + **Holding Tabs** |
+| `ALIGNMENT_PINS` *(optional)* | Green | True `CIRCLE` | Drill the two outside-board fixture holes for repeatable double-sided registration |
+| `LASER_COPPER_KEEP` *(optional)* | Yellow | Closed `LWPOLYLINE` | Fiber-laser copper-keep boundary geometry, expanded by half the measured kerf |
+| `LASER_BOARD_CUT` *(optional)* | Blue | Closed `LWPOLYLINE` | Fiber-laser board perimeter path, compensated outward by half the kerf |
+| `LASER_INTERNAL_CUT` *(optional)* | Teal | Closed `LWPOLYLINE` | Fiber-laser slot and cutout paths, compensated inward by half the kerf |
+| `LASER_DRILLS` *(optional)* | Magenta | True `CIRCLE` | Fiber-laser hole paths with diameters reduced by the measured kerf |
+
+### Optional Double-Sided Registration Holes
+
+Enable **Generate two registration holes below the board** to add the `ALIGNMENT_PINS`
+layer without changing the existing milling layers. The default holes are 3.175 mm
+diameter, centered 5 mm below the board's lower Edge.Cuts edge, and spaced 25 mm
+center-to-center. Use the same dimensions and fixture coordinates for both copper-side
+exports. Confirm that your spoilboard or fixture has material beyond that edge before
+cutting the holes.
+
+### Optional Fiber-Laser Compensation
+
+Enable **Generate separate fiber-laser compensated layers** to add the four `LASER_*`
+layers. The default kerf is 0.15 mm; replace it with a measured value for the material,
+focus, and laser setup. Compensation uses half the kerf: retained copper regions grow,
+the outer board perimeter moves outward, and internal openings and drill circles shrink.
+The normal `COPPER_TRACES`, `BOARD_OUTLINE`, `MILL_SLOTS`, and `DRILL_*` milling geometry
+is left unchanged.
+
+These are vector boundaries only. They do not encode laser power, speed, hatch/fill
+strategy, or machine-specific toolpaths. In particular, `LASER_COPPER_KEEP` describes
+the compensated copper to preserve; configure the laser CAM process to remove copper
+outside those regions and verify the resulting isolation clearances before running a job.
 
 ---
 
@@ -37,10 +65,12 @@ Every `*_vcarve.dxf` file uses deterministic semantic layer names and explicit `
 
 VCarve's **Vector Selector (`Selector...` button at the bottom of each toolpath)** lets a toolpath automatically select vectors by **Layer Name** instead of manual mouse clicks.
 
-### Toolpath 1 — Copper Isolation (`01_Copper_Isolation_0.8mm`)
+### Toolpath 1 — Copper Isolation (`01_Copper_Isolation`)
 * **Toolpath Type:** **2D Profile Toolpath**
 * **Cut Depth (`C`):** `0.08 mm` – `0.12 mm` (`1 oz/ft²` copper is `0.035 mm` thick; `0.10 mm` cleanly clears fiberglass variations without excessive bit load)
-* **Tool:** `0.80 mm` End Mill (or V-bit with `0.80 mm` effective flat/cut width)
+* **Tool:**
+  * **Default:** `0.80 mm` End Mill, *or*
+  * **30° / 45° Angled Engraving V-Bit:** Select **30° Angled V-Bit** or **45° Angled V-Bit** in the KiCad export dialog (enter your bit's flat tip width, e.g. `0.10 mm`, and cut depth, e.g. `0.10 mm`). The plugin computes the exact copper-surface cut width ($W = d_{\text{tip}} + 2 \cdot z \cdot \tan(\theta/2)$: `0.154 mm` for `30°` or `0.183 mm` for `45°`) for DFM clearance checks. Define a matching **Engraving** tool (side angle = `15°` for `30°` included, or `22.5°` for `45°` included, with `0.10 mm` flat diameter) in VCarve's Tool Database so VCarve offsets by the exact kerf at `0.10 mm` depth!
 * **Machine Vectors:** **Outside / Right**
   * *Why it works:* Because the plugin boolean-unions all connected pads, tracks, arcs, and zones into watertight outer contours (and inner zone holes), VCarve automatically cuts *outside* copper islands and *inside* ground-plane clearance holes without slicing across pad junctions!
 * **Vector Selection (Automatic):**

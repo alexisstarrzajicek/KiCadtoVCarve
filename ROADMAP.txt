@@ -18,12 +18,15 @@ PROJECT SCOPE & LOCKED-IN DEFAULTS
 - VCarve Layer Style   : Clean semantic layer names:
                          COPPER_TRACES, COPPER_POCKET_BOUNDARY,
                          DRILL_<size>mm, MILL_SLOTS, BOARD_OUTLINE
-- Default Milling Bit  : 0.80 mm (endmill / isolation tool diameter default)
+- Default Milling Bit  : 0.80 mm Flat End Mill [DEFAULT], plus selectable
+                         30° and 45° Angled V-Bit / Engraving Bit modes
+                         (computes exact copper-surface cut width W = tip + 2*z*tan(angle/2),
+                         e.g. 0.154 mm for 30° or 0.183 mm for 45° with 0.10 mm tip @ 0.10 mm depth)
                          * Critical implication: Any two distinct copper nets
-                           closer than 0.80 mm cannot be cleanly isolated by a
-                           0.80 mm bit in VCarve without either bridging (leaving
-                           uncut copper shorts) or overcutting traces. Phase 3
-                           DFM check defaults to 0.80 mm to flag tight gaps early!
+                           closer than the active effective cut width cannot be
+                           cleanly isolated in VCarve without either bridging
+                           (uncut copper shorts) or overcutting traces. Phase 3
+                           DFM check uses the active end mill or 30°/45° V-bit!
 
 CORE TECHNICAL ARCHITECTURE
 ---------------------------
@@ -144,12 +147,25 @@ Goal: Catch un-millable clearances before going to the CNC machine and streamlin
 PHASE 4: PACKAGING, TESTING & FUTURE STRETCH GOALS (Week 7+)
 Goal: Reliable automated tests, 1-click KiCad PCM install, and v2 extensions.
 ================================================================================
-[ ] 4.1 Build headless pytest suite with sample .kicad_pcb test fixtures
-        (angled traces, rotated SMD/THT pads, copper zones, arcs, slots)
-[ ] 4.2 Design 64x64 toolbar icon and finalize KiCad PCM metadata.json
-[ ] 4.3 Create packaging script for KiCad PCM .zip archive distribution
-[ ] 4.4 [Stretch] Double-sided alignment dowel-pin hole generator
-[ ] 4.5 [Stretch] VCarve Pro Lua Gadget (.vgadget) for automated import
+[x] 4.1 Build headless pytest suite with sample .kicad_pcb test fixtures
+        (tests/fixtures/phase4_geometry.kicad_pcb covers angled traces, rotated
+        SMD/THT pads, copper zones, arcs, board slots, and oblong drill slots;
+        pytest.ini + requirements-dev.txt; local tests remain Git-ignored)
+[x] 4.2 Design 64x64 toolbar icon and finalize KiCad PCM metadata.json
+        (64x64 PNG validated; manifest includes required PCM contact fields,
+        supported KiCad version, platforms, runtime, license, and tags)
+[x] 4.3 Create packaging script for KiCad PCM .zip archive distribution
+        (tools/package_pcm.py creates deterministic dist/kicad-to-vcarve-<version>.zip
+        with plugins/kicad_to_vcarve/ install layout and prints SHA-256)
+[x] 4.4 [Stretch] Double-sided alignment dowel-pin hole generator
+        (optional ALIGNMENT_PINS layer; two configurable holes below the board,
+        default 3.175 mm diameter, 5 mm edge offset, and 25 mm center spacing)
+[x] 4.5 [Stretch] Laser kerf optimization
+        (optional, separate LASER_* layers; 0.15 mm default kerf; offsets retained
+        copper by +half-kerf and cutting vectors by the matching inside/outside
+        half-kerf; existing milling geometry is unchanged)
+[ ] 4.6 [Stretch] VCarve Pro Lua Gadget (.vgadget) for automated import
+
 
 ================================================================================
 PROPOSED DIRECTORY STRUCTURE
@@ -157,6 +173,12 @@ PROPOSED DIRECTORY STRUCTURE
 kicad-to-vcarve/
 ├── ROADMAP.txt                   # This roadmap & progress tracker
 ├── metadata.json                 # KiCad 8/9 PCM package manifest
+├── pytest.ini                    # Headless pytest discovery and defaults
+├── requirements-dev.txt          # Development test dependencies
+├── LICENSE                       # MIT license included in distribution package
+├── AGENT_INDEX.md                # Quick symbol/function lookup for coding agents
+├── tools\
+│   └── package_pcm.py            # Deterministic KiCad PCM-compatible ZIP builder
 ├── docs\
 │   └── VCARVE_TOOLPATH_GUIDE.md  # 1-click VCarve Layer-to-Toolpath setup guide
 ├── plugins\

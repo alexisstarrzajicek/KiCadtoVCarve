@@ -36,8 +36,16 @@ def _collect_bounds(
         geometry.pocket_boundaries,
         geometry.board_outlines,
         geometry.internal_cutouts,
+        geometry.laser_board_outlines,
+        geometry.laser_internal_cutouts,
     ):
         for ring in ring_group:
+            for pt in ring:
+                xs.append(pt[0])
+                ys.append(pt[1])
+
+    for region in geometry.laser_copper_regions:
+        for ring in (region.outer, *region.holes):
             for pt in ring:
                 xs.append(pt[0])
                 ys.append(pt[1])
@@ -47,6 +55,16 @@ def _collect_bounds(
         for cx, cy in dgroup.centers:
             xs.extend((cx - radius, cx + radius))
             ys.extend((cy - radius, cy + radius))
+
+    for center in geometry.alignment_hole_centers:
+        radius = geometry.alignment_hole_diameter * 0.5
+        xs.extend((center[0] - radius, center[0] + radius))
+        ys.extend((center[1] - radius, center[1] + radius))
+
+    for center, diameter in geometry.laser_drill_holes:
+        radius = diameter * 0.5
+        xs.extend((center[0] - radius, center[0] + radius))
+        ys.extend((center[1] - radius, center[1] + radius))
 
     if not xs or not ys:
         return (0.0, 0.0, max(1.0, geometry.board_width), max(1.0, geometry.board_height))
@@ -169,6 +187,69 @@ def geometry_to_svg_string(
             svg_y = max_y - cy
             lines.append(
                 f'    <circle cx="{cx:.6f}" cy="{svg_y:.6f}" r="{radius:.6f}" />'
+            )
+        lines.append("  </g>")
+
+    if geometry.alignment_hole_centers:
+        lines.append(
+            f'  <g id="{LayerNames.ALIGNMENT_PINS}" '
+            f'inkscape:groupmode="layer" inkscape:label="{LayerNames.ALIGNMENT_PINS}" '
+            f'fill="none" stroke="#27AE60" stroke-width="{stroke_w:.5f}">'
+        )
+        radius = geometry.alignment_hole_diameter * 0.5
+        for cx, cy in geometry.alignment_hole_centers:
+            lines.append(
+                f'    <circle cx="{cx:.6f}" cy="{(max_y - cy):.6f}" r="{radius:.6f}" />'
+            )
+        lines.append("  </g>")
+
+    if geometry.laser_copper_regions:
+        lines.append(
+            f'  <g id="{LayerNames.LASER_COPPER_KEEP}" '
+            f'inkscape:groupmode="layer" inkscape:label="{LayerNames.LASER_COPPER_KEEP}" '
+            f'fill="#F1C40F" fill-opacity="0.22" fill-rule="evenodd" '
+            f'stroke="#B7950B" stroke-width="{stroke_w:.5f}">'
+        )
+        for region in geometry.laser_copper_regions:
+            d_attr = _region_to_svg_path_d(region, max_y)
+            if d_attr:
+                lines.append(f'    <path d="{d_attr}" />')
+        lines.append("  </g>")
+
+    if geometry.laser_board_outlines:
+        lines.append(
+            f'  <g id="{LayerNames.LASER_BOARD_CUT}" '
+            f'inkscape:groupmode="layer" inkscape:label="{LayerNames.LASER_BOARD_CUT}" '
+            f'fill="none" stroke="#2980B9" stroke-width="{stroke_w:.5f}">'
+        )
+        for ring in geometry.laser_board_outlines:
+            d_attr = _ring_to_svg_subpath(ring, max_y)
+            if d_attr:
+                lines.append(f'    <path d="{d_attr}" />')
+        lines.append("  </g>")
+
+    if geometry.laser_internal_cutouts:
+        lines.append(
+            f'  <g id="{LayerNames.LASER_INTERNAL_CUT}" '
+            f'inkscape:groupmode="layer" inkscape:label="{LayerNames.LASER_INTERNAL_CUT}" '
+            f'fill="none" stroke="#16A085" stroke-width="{stroke_w:.5f}">'
+        )
+        for ring in geometry.laser_internal_cutouts:
+            d_attr = _ring_to_svg_subpath(ring, max_y)
+            if d_attr:
+                lines.append(f'    <path d="{d_attr}" />')
+        lines.append("  </g>")
+
+    if geometry.laser_drill_holes:
+        lines.append(
+            f'  <g id="{LayerNames.LASER_DRILLS}" '
+            f'inkscape:groupmode="layer" inkscape:label="{LayerNames.LASER_DRILLS}" '
+            f'fill="none" stroke="#8E44AD" stroke-width="{stroke_w:.5f}">'
+        )
+        for (cx, cy), diameter in geometry.laser_drill_holes:
+            lines.append(
+                f'    <circle cx="{cx:.6f}" cy="{(max_y - cy):.6f}" '
+                f'r="{diameter * 0.5:.6f}" />'
             )
         lines.append("  </g>")
 

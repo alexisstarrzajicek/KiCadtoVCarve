@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Sequence
 
 import wx
 
-from .config import ExportSettings, OriginMode, PadHoleMode, Units
+from .config import (
+    ExportSettings,
+    OriginMode,
+    PadHoleMode,
+    ToolType,
+    Units,
+    calculate_angled_bit_cut_width_mm,
+)
 
 _ORIGIN_CHOICES: list[tuple[OriginMode, str]] = [
     (OriginMode.BBOX_BOTTOM_LEFT, "Bottom-Left of Board Outline (0, 0) [Default]"),
@@ -19,6 +27,12 @@ _PAD_MODE_CHOICES: list[tuple[PadHoleMode, str]] = [
     (PadHoleMode.SOLID, "Solid Pads (Recommended — drill layers cut holes)"),
     (PadHoleMode.PILOT, "Etched Pilot Holes (small center spot-drill rings)"),
     (PadHoleMode.EXACT, "Exact Pad Hole Cutouts on Copper Layer"),
+]
+
+_TOOL_TYPE_CHOICES: list[tuple[ToolType, str]] = [
+    (ToolType.END_MILL, "Flat End Mill (0.80 mm Default)"),
+    (ToolType.VBIT_30, "30° Angled V-Bit / Engraving Bit"),
+    (ToolType.VBIT_45, "45° Angled V-Bit / Engraving Bit"),
 ]
 
 _UNIT_CHOICES: list[tuple[Units, str]] = [
@@ -163,15 +177,58 @@ class VCarveExportDialog(wx.Dialog):
         grid_tool.AddGrowableCol(1, 1)
 
         grid_tool.Add(
-            wx.StaticText(tb_parent, label="Default Milling Bit (mm):"),
+            wx.StaticText(tb_parent, label="Milling Bit Type:"),
+            0,
+            wx.ALIGN_CENTER_VERTICAL,
+        )
+        self.choice_tool_type = wx.Choice(
+            tb_parent, choices=[label for _, label in _TOOL_TYPE_CHOICES]
+        )
+        grid_tool.Add(self.choice_tool_type, 1, wx.EXPAND)
+
+        self.lbl_tool_dia = wx.StaticText(
+            tb_parent, label="End Mill Diameter (mm):"
+        )
+        grid_tool.Add(
+            self.lbl_tool_dia,
             0,
             wx.ALIGN_CENTER_VERTICAL,
         )
         self.txt_tool_dia = wx.TextCtrl(tb_parent)
         self.txt_tool_dia.SetToolTip(
-            "Target isolation/routing bit diameter in mm (default 0.80 mm)."
+            "Target straight end mill diameter in mm (default 0.80 mm)."
         )
         grid_tool.Add(self.txt_tool_dia, 1, wx.EXPAND)
+
+        self.lbl_vbit_params = wx.StaticText(
+            tb_parent, label="Angled Bit Tip && Depth (mm):"
+        )
+        grid_tool.Add(self.lbl_vbit_params, 0, wx.ALIGN_CENTER_VERTICAL)
+
+        vbit_row = wx.BoxSizer(wx.HORIZONTAL)
+        self.lbl_vbit_tip = wx.StaticText(tb_parent, label="Tip Flat:")
+        self.txt_vbit_tip = wx.TextCtrl(tb_parent)
+        self.txt_vbit_tip.SetToolTip(
+            "Flat tip width of the 30° / 45° V-bit in mm (e.g. 0.10 mm; use 0.00 for a sharp V-point)."
+        )
+        self.lbl_vbit_depth = wx.StaticText(tb_parent, label="Cut Depth:")
+        self.txt_vbit_depth = wx.TextCtrl(tb_parent)
+        self.txt_vbit_depth.SetToolTip(
+            "Target copper isolation milling depth in mm (default 0.10 mm)."
+        )
+        vbit_row.Add(self.lbl_vbit_tip, 0, wx.RIGHT | wx.ALIGN_CENTER_VERTICAL, 4)
+        vbit_row.Add(self.txt_vbit_tip, 1, wx.RIGHT | wx.EXPAND, 10)
+        vbit_row.Add(self.lbl_vbit_depth, 0, wx.RIGHT | wx.ALIGN_CENTER_VERTICAL, 4)
+        vbit_row.Add(self.txt_vbit_depth, 1, wx.EXPAND)
+        grid_tool.Add(vbit_row, 1, wx.EXPAND)
+
+        grid_tool.Add(
+            wx.StaticText(tb_parent, label="Effective Cut Width:"),
+            0,
+            wx.ALIGN_CENTER_VERTICAL,
+        )
+        self.lbl_effective_cut_width = wx.StaticText(tb_parent, label="0.800 mm")
+        grid_tool.Add(self.lbl_effective_cut_width, 1, wx.ALIGN_CENTER_VERTICAL)
 
         grid_tool.Add(
             wx.StaticText(tb_parent, label="Output DXF Units:"),
@@ -256,7 +313,62 @@ class VCarveExportDialog(wx.Dialog):
         drill_box.Add(grid_drill, 1, wx.ALL | wx.EXPAND, 8)
         outer_sizer.Add(drill_box, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM | wx.EXPAND, 8)
 
-        # 4. Output File Group
+        # 4. Double-Sided Alignment & Fiber-Laser Compensation
+        advanced_box = wx.StaticBoxSizer(
+            wx.VERTICAL, self, "Registration Fixture && Fiber-Laser Options"
+        )
+        ab_parent = advanced_box.GetStaticBox()
+        self.chk_alignment_holes = wx.CheckBox(
+            ab_parent,
+            label="Generate two registration holes below the board (ALIGNMENT_PINS)",
+        )
+        advanced_box.Add(
+            self.chk_alignment_holes, 0, wx.LEFT | wx.RIGHT | wx.TOP | wx.EXPAND, 8
+        )
+
+        grid_alignment = wx.FlexGridSizer(cols=2, vgap=8, hgap=12)
+        grid_alignment.AddGrowableCol(1, 1)
+        self.lbl_alignment_diameter = wx.StaticText(
+            ab_parent, label="Pin Hole Diameter (mm):"
+        )
+        grid_alignment.Add(self.lbl_alignment_diameter, 0, wx.ALIGN_CENTER_VERTICAL)
+        self.txt_alignment_diameter = wx.TextCtrl(ab_parent)
+        grid_alignment.Add(self.txt_alignment_diameter, 1, wx.EXPAND)
+        self.lbl_alignment_offset = wx.StaticText(
+            ab_parent, label="Center Offset from Lower Edge (mm):"
+        )
+        grid_alignment.Add(self.lbl_alignment_offset, 0, wx.ALIGN_CENTER_VERTICAL)
+        self.txt_alignment_offset = wx.TextCtrl(ab_parent)
+        grid_alignment.Add(self.txt_alignment_offset, 1, wx.EXPAND)
+        self.lbl_alignment_spacing = wx.StaticText(
+            ab_parent, label="Pin Center Spacing (mm):"
+        )
+        grid_alignment.Add(self.lbl_alignment_spacing, 0, wx.ALIGN_CENTER_VERTICAL)
+        self.txt_alignment_spacing = wx.TextCtrl(ab_parent)
+        grid_alignment.Add(self.txt_alignment_spacing, 1, wx.EXPAND)
+        advanced_box.Add(grid_alignment, 0, wx.ALL | wx.EXPAND, 8)
+
+        self.chk_laser_layers = wx.CheckBox(
+            ab_parent,
+            label="Generate separate fiber-laser compensated layers (does not change milling layers)",
+        )
+        advanced_box.Add(
+            self.chk_laser_layers, 0, wx.LEFT | wx.RIGHT | wx.TOP | wx.EXPAND, 8
+        )
+        laser_row = wx.BoxSizer(wx.HORIZONTAL)
+        self.lbl_laser_kerf = wx.StaticText(ab_parent, label="Laser Kerf Width (mm):")
+        self.txt_laser_kerf = wx.TextCtrl(ab_parent)
+        self.txt_laser_kerf.SetToolTip(
+            "Measured laser kerf; compensation offsets vectors by half this width."
+        )
+        laser_row.Add(self.lbl_laser_kerf, 0, wx.RIGHT | wx.ALIGN_CENTER_VERTICAL, 8)
+        laser_row.Add(self.txt_laser_kerf, 1, wx.EXPAND)
+        advanced_box.Add(laser_row, 0, wx.ALL | wx.EXPAND, 8)
+        outer_sizer.Add(
+            advanced_box, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM | wx.EXPAND, 8
+        )
+
+        # 5. Output File Group
         out_box = wx.StaticBoxSizer(wx.VERTICAL, self, "Output VCarve DXF && Preview")
         ob_parent = out_box.GetStaticBox()
         path_row = wx.BoxSizer(wx.HORIZONTAL)
@@ -277,7 +389,7 @@ class VCarveExportDialog(wx.Dialog):
         out_box.Add(self.chk_svg_preview, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM | wx.EXPAND, 8)
         outer_sizer.Add(out_box, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM | wx.EXPAND, 8)
 
-        # 5. Dialog Action Buttons
+        # 6. Dialog Action Buttons
         action_row = wx.BoxSizer(wx.HORIZONTAL)
         self.btn_dfm_check = wx.Button(self, label="Check Clearances (DFM)")
         self.btn_dfm_check.SetToolTip(
@@ -304,8 +416,14 @@ class VCarveExportDialog(wx.Dialog):
         self.choice_layer.Bind(wx.EVT_CHOICE, self._on_layer_changed)
         self.chk_mirror_x.Bind(wx.EVT_CHECKBOX, self._on_mirror_toggled)
         self.choice_pad_mode.Bind(wx.EVT_CHOICE, self._on_pad_mode_changed)
+        self.choice_tool_type.Bind(wx.EVT_CHOICE, self._on_tool_type_changed)
+        self.txt_tool_dia.Bind(wx.EVT_TEXT, self._on_tool_params_edited)
+        self.txt_vbit_tip.Bind(wx.EVT_TEXT, self._on_tool_params_edited)
+        self.txt_vbit_depth.Bind(wx.EVT_TEXT, self._on_tool_params_edited)
         self.chk_export_drills.Bind(wx.EVT_CHECKBOX, self._on_drill_toggle)
         self.chk_pocket_boundary.Bind(wx.EVT_CHECKBOX, self._on_pocket_toggle)
+        self.chk_alignment_holes.Bind(wx.EVT_CHECKBOX, self._on_alignment_toggle)
+        self.chk_laser_layers.Bind(wx.EVT_CHECKBOX, self._on_laser_toggle)
         self.btn_browse.Bind(wx.EVT_BUTTON, self._on_browse)
         self.btn_dfm_check.Bind(wx.EVT_BUTTON, self._on_dfm_check_clicked)
         self.btn_export.Bind(wx.EVT_BUTTON, self._on_export_clicked)
@@ -336,8 +454,17 @@ class VCarveExportDialog(wx.Dialog):
             unit_modes.index(settings.units) if settings.units in unit_modes else 0
         )
 
+        tool_types = [t for t, _ in _TOOL_TYPE_CHOICES]
+        self.choice_tool_type.SetSelection(
+            tool_types.index(settings.tool_type)
+            if settings.tool_type in tool_types
+            else 0
+        )
+
         self.txt_pilot_dia.SetValue(f"{settings.pilot_hole_diameter_mm:.2f}")
         self.txt_tool_dia.SetValue(f"{settings.tool_diameter_mm:.2f}")
+        self.txt_vbit_tip.SetValue(f"{settings.vbit_tip_diameter_mm:.2f}")
+        self.txt_vbit_depth.SetValue(f"{settings.vbit_cut_depth_mm:.2f}")
         self.txt_arc_tol.SetValue(f"{settings.arc_tolerance_mm:.3f}")
         self.chk_run_dfm.SetValue(settings.run_dfm_check_before_export)
 
@@ -347,12 +474,66 @@ class VCarveExportDialog(wx.Dialog):
         self.chk_pocket_boundary.SetValue(settings.include_pocket_boundary)
         self.txt_pocket_offset.SetValue(f"{settings.pocket_boundary_offset_mm:.2f}")
         self.chk_svg_preview.SetValue(settings.export_svg_preview)
+        self.chk_alignment_holes.SetValue(settings.generate_alignment_holes)
+        self.txt_alignment_diameter.SetValue(
+            f"{settings.alignment_hole_diameter_mm:.3f}"
+        )
+        self.txt_alignment_offset.SetValue(
+            f"{settings.alignment_hole_edge_offset_mm:.2f}"
+        )
+        self.txt_alignment_spacing.SetValue(
+            f"{settings.alignment_hole_spacing_mm:.2f}"
+        )
+        self.chk_laser_layers.SetValue(settings.generate_laser_layers)
+        self.txt_laser_kerf.SetValue(f"{settings.laser_kerf_mm:.3f}")
 
         target_path = settings.output_path or default_output_path
         self.txt_output_path.SetValue(str(target_path))
         self._sync_pilot_field_enabled()
+        self._sync_tool_fields_enabled()
         self._sync_drill_fields_enabled()
         self._sync_pocket_fields_enabled()
+        self._sync_alignment_fields_enabled()
+        self._sync_laser_fields_enabled()
+
+    def _selected_tool_type(self) -> ToolType:
+        sel = max(0, self.choice_tool_type.GetSelection())
+        return _TOOL_TYPE_CHOICES[sel][0]
+
+    def _sync_tool_fields_enabled(self) -> None:
+        tool_type = self._selected_tool_type()
+        is_end_mill = tool_type is ToolType.END_MILL
+        self.lbl_tool_dia.Enable(is_end_mill)
+        self.txt_tool_dia.Enable(is_end_mill)
+
+        is_vbit = not is_end_mill
+        self.lbl_vbit_params.Enable(is_vbit)
+        self.lbl_vbit_tip.Enable(is_vbit)
+        self.txt_vbit_tip.Enable(is_vbit)
+        self.lbl_vbit_depth.Enable(is_vbit)
+        self.txt_vbit_depth.Enable(is_vbit)
+        self._update_effective_cut_width_label()
+
+    def _update_effective_cut_width_label(self) -> None:
+        tool_type = self._selected_tool_type()
+        try:
+            if tool_type is ToolType.END_MILL:
+                dia = float(self.txt_tool_dia.GetValue().strip())
+                if dia <= 0.0:
+                    raise ValueError
+                self.lbl_effective_cut_width.SetLabel(
+                    f"{dia:.3f} mm (straight cylindrical end mill)"
+                )
+            else:
+                angle = tool_type.angle_degrees or 30.0
+                tip = float(self.txt_vbit_tip.GetValue().strip())
+                depth = float(self.txt_vbit_depth.GetValue().strip())
+                eff = calculate_angled_bit_cut_width_mm(angle, tip, depth)
+                self.lbl_effective_cut_width.SetLabel(
+                    f"{eff:.3f} mm at copper surface ({int(angle)}° bit @ {depth:.2f} mm depth)"
+                )
+        except ValueError:
+            self.lbl_effective_cut_width.SetLabel("— (enter valid positive tool dimensions)")
 
     def _sync_pilot_field_enabled(self) -> None:
         sel = self.choice_pad_mode.GetSelection()
@@ -374,6 +555,23 @@ class VCarveExportDialog(wx.Dialog):
         self.lbl_pocket_offset.Enable(enabled)
         self.txt_pocket_offset.Enable(enabled)
 
+    def _sync_alignment_fields_enabled(self) -> None:
+        enabled = bool(self.chk_alignment_holes.GetValue())
+        for control in (
+            self.lbl_alignment_diameter,
+            self.txt_alignment_diameter,
+            self.lbl_alignment_offset,
+            self.txt_alignment_offset,
+            self.lbl_alignment_spacing,
+            self.txt_alignment_spacing,
+        ):
+            control.Enable(enabled)
+
+    def _sync_laser_fields_enabled(self) -> None:
+        enabled = bool(self.chk_laser_layers.GetValue())
+        self.lbl_laser_kerf.Enable(enabled)
+        self.txt_laser_kerf.Enable(enabled)
+
     def _on_layer_changed(self, _event: wx.CommandEvent) -> None:
         """Auto-set Mirror X to True for B.Cu and False for F.Cu unless manually overridden."""
         if not self._mirror_manually_overridden:
@@ -386,11 +584,23 @@ class VCarveExportDialog(wx.Dialog):
     def _on_pad_mode_changed(self, _event: wx.CommandEvent) -> None:
         self._sync_pilot_field_enabled()
 
+    def _on_tool_type_changed(self, _event: wx.CommandEvent) -> None:
+        self._sync_tool_fields_enabled()
+
+    def _on_tool_params_edited(self, _event: wx.CommandEvent) -> None:
+        self._update_effective_cut_width_label()
+
     def _on_drill_toggle(self, _event: wx.CommandEvent) -> None:
         self._sync_drill_fields_enabled()
 
     def _on_pocket_toggle(self, _event: wx.CommandEvent) -> None:
         self._sync_pocket_fields_enabled()
+
+    def _on_alignment_toggle(self, _event: wx.CommandEvent) -> None:
+        self._sync_alignment_fields_enabled()
+
+    def _on_laser_toggle(self, _event: wx.CommandEvent) -> None:
+        self._sync_laser_fields_enabled()
 
     def _on_browse(self, _event: wx.CommandEvent) -> None:
         current = Path(self.txt_output_path.GetValue().strip() or "pcb_vcarve.dxf")
@@ -417,12 +627,52 @@ class VCarveExportDialog(wx.Dialog):
         pad_mode = _PAD_MODE_CHOICES[max(0, self.choice_pad_mode.GetSelection())][0]
         units = _UNIT_CHOICES[max(0, self.choice_units.GetSelection())][0]
 
-        try:
-            tool_dia = float(self.txt_tool_dia.GetValue().strip())
-        except ValueError as exc:
-            raise ValueError("Default Milling Bit diameter must be a valid number.") from exc
-        if tool_dia <= 0.0 or tool_dia > 25.4:
-            raise ValueError("Default Milling Bit diameter must be between 0.01 and 25.40 mm.")
+        tool_type = self._selected_tool_type()
+        tool_dia = self._initial.tool_diameter_mm
+        vbit_tip = self._initial.vbit_tip_diameter_mm
+        vbit_depth = self._initial.vbit_cut_depth_mm
+
+        if tool_type is ToolType.END_MILL:
+            try:
+                tool_dia = float(self.txt_tool_dia.GetValue().strip())
+            except ValueError as exc:
+                raise ValueError(
+                    "End Mill diameter must be a valid number."
+                ) from exc
+            if tool_dia <= 0.0 or tool_dia > 25.4:
+                raise ValueError(
+                    "End Mill diameter must be between 0.01 and 25.40 mm."
+                )
+        else:
+            try:
+                vbit_tip = float(self.txt_vbit_tip.GetValue().strip())
+            except ValueError as exc:
+                raise ValueError(
+                    "Angled Bit Tip Flat width must be a valid number."
+                ) from exc
+            if vbit_tip < 0.0 or vbit_tip > 5.0:
+                raise ValueError(
+                    "Angled Bit Tip Flat width must be between 0.00 and 5.00 mm."
+                )
+
+            try:
+                vbit_depth = float(self.txt_vbit_depth.GetValue().strip())
+            except ValueError as exc:
+                raise ValueError(
+                    "Angled Bit Cut Depth must be a valid number."
+                ) from exc
+            if vbit_depth < 0.01 or vbit_depth > 2.0:
+                raise ValueError(
+                    "Angled Bit Cut Depth must be between 0.01 and 2.00 mm."
+                )
+
+            # Keep last valid end mill value if typed cleanly
+            try:
+                parsed_em = float(self.txt_tool_dia.GetValue().strip())
+                if 0.01 <= parsed_em <= 25.4:
+                    tool_dia = parsed_em
+            except ValueError:
+                pass
 
         try:
             arc_tol = float(self.txt_arc_tol.GetValue().strip())
@@ -472,6 +722,53 @@ class VCarveExportDialog(wx.Dialog):
         export_svg = bool(self.chk_svg_preview.GetValue())
         run_dfm = bool(self.chk_run_dfm.GetValue())
 
+        generate_alignment_holes = bool(self.chk_alignment_holes.GetValue())
+        alignment_diameter = self._initial.alignment_hole_diameter_mm
+        alignment_offset = self._initial.alignment_hole_edge_offset_mm
+        alignment_spacing = self._initial.alignment_hole_spacing_mm
+        if generate_alignment_holes:
+            try:
+                alignment_diameter = float(
+                    self.txt_alignment_diameter.GetValue().strip()
+                )
+                alignment_offset = float(
+                    self.txt_alignment_offset.GetValue().strip()
+                )
+                alignment_spacing = float(
+                    self.txt_alignment_spacing.GetValue().strip()
+                )
+            except ValueError as exc:
+                raise ValueError(
+                    "Registration-hole diameter, edge offset, and spacing must be valid numbers."
+                ) from exc
+            if not all(
+                math.isfinite(value)
+                for value in (alignment_diameter, alignment_offset, alignment_spacing)
+            ):
+                raise ValueError("Registration-hole settings must be finite numbers.")
+            if not 0.10 <= alignment_diameter <= 10.0:
+                raise ValueError(
+                    "Registration-hole diameter must be between 0.10 and 10.00 mm."
+                )
+            if alignment_offset <= alignment_diameter * 0.5 or alignment_offset > 50.0:
+                raise ValueError(
+                    "Registration-hole center offset must clear the hole radius and be no more than 50 mm."
+                )
+            if alignment_spacing <= alignment_diameter or alignment_spacing > 250.0:
+                raise ValueError(
+                    "Registration-hole spacing must exceed the diameter and be no more than 250 mm."
+                )
+
+        generate_laser_layers = bool(self.chk_laser_layers.GetValue())
+        laser_kerf = self._initial.laser_kerf_mm
+        if generate_laser_layers:
+            try:
+                laser_kerf = float(self.txt_laser_kerf.GetValue().strip())
+            except ValueError as exc:
+                raise ValueError("Laser kerf width must be a valid number.") from exc
+            if not math.isfinite(laser_kerf) or not 0.001 <= laser_kerf <= 2.0:
+                raise ValueError("Laser kerf width must be between 0.001 and 2.000 mm.")
+
         raw_path = self.txt_output_path.GetValue().strip()
         if not raw_path:
             raise ValueError("Please specify an output DXF file path.")
@@ -487,7 +784,10 @@ class VCarveExportDialog(wx.Dialog):
             units=units,
             pad_hole_mode=pad_mode,
             pilot_hole_diameter_mm=pilot_dia,
+            tool_type=tool_type,
             tool_diameter_mm=tool_dia,
+            vbit_tip_diameter_mm=vbit_tip,
+            vbit_cut_depth_mm=vbit_depth,
             arc_tolerance_mm=arc_tol,
             export_drills=export_drills,
             include_via_drills=include_vias,
@@ -497,6 +797,12 @@ class VCarveExportDialog(wx.Dialog):
             export_svg_preview=export_svg,
             run_dfm_check_before_export=run_dfm,
             fallback_aux_to_bbox=self._initial.fallback_aux_to_bbox,
+            generate_alignment_holes=generate_alignment_holes,
+            alignment_hole_diameter_mm=alignment_diameter,
+            alignment_hole_edge_offset_mm=alignment_offset,
+            alignment_hole_spacing_mm=alignment_spacing,
+            generate_laser_layers=generate_laser_layers,
+            laser_kerf_mm=laser_kerf,
             output_path=out_path,
         )
 

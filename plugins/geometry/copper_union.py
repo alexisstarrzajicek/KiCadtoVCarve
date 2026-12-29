@@ -44,6 +44,13 @@ class ExtractedBoardGeometry:
     drill_groups: list[DrillGroup] = field(default_factory=list)
     board_outlines: list[list[Point2D]] = field(default_factory=list)
     internal_cutouts: list[list[Point2D]] = field(default_factory=list)
+    alignment_hole_centers: list[Point2D] = field(default_factory=list)
+    alignment_hole_diameter: float = 0.0
+    laser_copper_regions: list[PolygonWithHoles] = field(default_factory=list)
+    laser_board_outlines: list[list[Point2D]] = field(default_factory=list)
+    laser_internal_cutouts: list[list[Point2D]] = field(default_factory=list)
+    laser_drill_holes: list[tuple[Point2D, float]] = field(default_factory=list)
+    laser_warnings: list[str] = field(default_factory=list)
     board_width: float = 0.0
     board_height: float = 0.0
 
@@ -103,6 +110,32 @@ def _polyset_to_regions(
         regions.append(PolygonWithHoles(outer=outer_ring, holes=holes))
 
     return regions
+
+
+def _offset_polyset(poly_set: object, offset_nm: int, max_err_nm: int) -> object:
+    """Return a simplified copy offset by ``offset_nm`` using KiCad's polygon engine."""
+    import pcbnew
+
+    offset = pcbnew.SHAPE_POLY_SET(poly_set)
+    if int(offset.OutlineCount()) > 0 and offset_nm != 0:
+        offset.Inflate(
+            offset_nm,
+            pcbnew.CORNER_STRATEGY_ROUND_ALL_CORNERS,
+            max_err_nm,
+            True,
+        )
+        if int(offset.OutlineCount()) > 0:
+            offset.Simplify()
+            offset.NormalizeAreaOutlines()
+    return offset
+
+
+def _hole_count(poly_set: object) -> int:
+    """Return the number of interior rings in a SHAPE_POLY_SET."""
+    return sum(
+        int(poly_set.HoleCount(idx))  # type: ignore[attr-defined]
+        for idx in range(int(poly_set.OutlineCount()))  # type: ignore[attr-defined]
+    )
 
 
 def _append_circle_polygon(
@@ -313,7 +346,7 @@ def extract_board_geometry(
             internal_cutouts.append(slot_reg.outer)
             internal_cutouts.extend(slot_reg.holes)
 
-    return ExtractedBoardGeometry(
+    result = ExtractedBoardGeometry(
         copper_regions=copper_regions,
         pocket_boundaries=pocket_boundaries,
         drill_groups=drill_groups,
@@ -322,6 +355,104 @@ def extract_board_geometry(
         board_width=transformer.length_to_vcarve(bbox_nm.width_nm),
         board_height=transformer.length_to_vcarve(bbox_nm.height_nm),
     )
+
+    if settings.generate_alignment_holes:
+        diameter_mm = settings.alignment_hole_diameter_mm
+        edge_offset_mm = settings.alignment_hole_edge_offset_mm
+        spacing_mm = settings.alignment_hole_spacing_mm
+        if (
+            not all(math.isfinite(value) for value in (diameter_mm, edge_offset_mm, spacing_mm))
+            or diameter_mm <= 0.0
+            or edge_offset_mm <= diameter_mm * 0.5
+            or spacing_mm <= diameter_mm
+        ):
+            raise ValueError(
+                "Registration-hole diameter, edge offset, and spacing must be positive; "
+                "the offset must clear the hole radius and spacing must exceed the diameter."
+            )
+        if not board_outlines:
+            raise ValueError(
+                "Registration holes require a valid closed Edge.Cuts board outline."
+            )
+
+        x_values = [point[0] for ring in board_outlines for point in ring]
+        y_values = [point[1] for ring in board_outlines for point in ring]
+        x_center = (min(x_values) + max(x_values)) * 0.5
+        bottom_y = min(y_values)
+        half_spacing = transformer.length_to_vcarve(mm_to_nm(spacing_mm * 0.5))
+        offset_units = transformer.length_to_vcarve(mm_to_nm(edge_offset_mm))
+        result.alignment_hole_centers = [
+            (x_center - half_spacing, bottom_y - offset_units),
+            (x_center + half_spacing, bottom_y - offset_units),
+        ]
+        result.alignment_hole_diameter = transformer.length_to_vcarve(
+            mm_to_nm(diameter_mm)
+        )
+
+    if settings.generate_laser_layers:
+        kerf_mm = settings.laser_kerf_mm
+        if not math.isfinite(kerf_mm) or kerf_mm <= 0.0:
+            raise ValueError("Laser kerf must be a finite value greater than 0 mm.")
+
+        half_kerf_nm = mm_to_nm(kerf_mm * 0.5)
+        max_err_nm = max(1_000, mm_to_nm(settings.arc_tolerance_mm))
+
+        laser_copper_ps = _offset_polyset(copper_ps, half_kerf_nm, max_err_nm)
+        result.laser_copper_regions = _polyset_to_regions(laser_copper_ps, transformer)
+        if (
+            laser_copper_ps.OutlineCount() < copper_ps.OutlineCount()
+            or _hole_count(laser_copper_ps) < _hole_count(copper_ps)
+        ):
+            result.laser_warnings.append(
+                "Laser kerf compensation joins copper regions or closes copper gaps; "
+                "verify the resulting trace clearances."
+            )
+
+        outer_edge_ps = pcbnew.SHAPE_POLY_SET()
+        for idx in range(int(edge_ps.OutlineCount())):
+            outer_edge_ps.AddOutline(edge_ps.COutline(idx))
+        laser_outer_ps = _offset_polyset(outer_edge_ps, half_kerf_nm, max_err_nm)
+        result.laser_board_outlines = [
+            region.outer for region in _polyset_to_regions(laser_outer_ps, transformer)
+        ]
+        if outer_edge_ps.OutlineCount() and not result.laser_board_outlines:
+            result.laser_warnings.append(
+                "The board perimeter collapsed during laser kerf compensation; "
+                "no LASER_BOARD_CUT vectors were generated."
+            )
+
+        slot_outline_count = int(mill_slots_ps.OutlineCount())
+        laser_slots_ps = _offset_polyset(mill_slots_ps, -half_kerf_nm, max_err_nm)
+        result.laser_internal_cutouts = [
+            ring
+            for region in _polyset_to_regions(laser_slots_ps, transformer)
+            for ring in (region.outer, *region.holes)
+        ]
+        if int(laser_slots_ps.OutlineCount()) < slot_outline_count:
+            result.laser_warnings.append(
+                "One or more internal slots or cutouts are narrower than the laser kerf "
+                "and collapse after compensation."
+            )
+
+        kerf_drill_count = 0
+        for group in drill_groups:
+            compensated_diameter_mm = group.diameter_mm - kerf_mm
+            if compensated_diameter_mm <= 0.0:
+                kerf_drill_count += len(group.centers)
+                continue
+            compensated_diameter_units = transformer.length_to_vcarve(
+                mm_to_nm(compensated_diameter_mm)
+            )
+            result.laser_drill_holes.extend(
+                (center, compensated_diameter_units) for center in group.centers
+            )
+        if kerf_drill_count:
+            result.laser_warnings.append(
+                f"{kerf_drill_count} drill hole(s) are no larger than the {kerf_mm:.3f} mm "
+                "laser kerf and cannot be compensated; omitted from LASER_DRILLS."
+            )
+
+    return result
 
 
 def flatten_copper_contours(
